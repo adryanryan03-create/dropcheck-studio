@@ -67,7 +67,7 @@
     <p class="sub">Before you chase a drop, check what its page <i>actually</i> says. The DropCheck Intelligent Contract
       renders a project or airdrop page, extracts its terms — chain, deadline, cost model, eligibility — and stores
       them on-chain <b>only when independent validators reproduce the exact same extraction</b>. Every card below is
-      read live from that contract. <b>New in v2:</b> records can be re-checked against the live page, and every
+      read live from that contract. <b>New in v2, fixed in v3:</b> records can be re-checked against the live page, and every
       re-check is kept in an on-chain verification history — so when a page quietly moves a deadline or turns a free
       mint into a paid one, the change is visible.</p>
     <div class="badges">
@@ -88,12 +88,12 @@
     <h2>Verified drop records</h2>
     <button class="btn ghost" id="refresh">↻ Refresh on-chain data</button>
   </div>
-  <p class="contract-line">Contract (v2): <a href="https://explorer-studio.genlayer.com/address/0xCD24Cbe4188Ed138a67c7e6763B4013c830FFf30" target="_blank" rel="noopener">0xCD24Cbe4188Ed138a67c7e6763B4013c830FFf30</a> · methods <code>check_drop(url)</code> · <code>recheck_drop(drop_id)</code></p>
+  <p class="contract-line">Contract (v3): <a href="https://explorer-studio.genlayer.com/address/0xAF2dD62Ccc6C445CC6a3baB9D28526B88e3F386b" target="_blank" rel="noopener">0xAF2dD62Ccc6C445CC6a3baB9D28526B88e3F386b</a> · methods <code>check_drop(url)</code> · <code>recheck_drop(drop_id)</code></p>
   <div id="drops"><div class="loading">Loading verified records from StudioNet…</div></div>
 
   <section>
     <h2>Verification history</h2>
-    <p class="desc">New in DropCheck v2: any record can be <b>re-checked</b> against its live page. The contract re-runs the
+    <p class="desc">New in DropCheck v2 (history pagination + complete snapshots fixed in v3): any record can be <b>re-checked</b> against its live page. The contract re-runs the
       same consensus extraction and compares the five term fields with the stored snapshot. Every re-check is appended
       to an on-chain history with a status — <b>UNCHANGED</b> or <b>CHANGED</b> — and the fields that changed.
       Pick a record id to see its checks, its latest status, and its full history, read live from the contract.</p>
@@ -123,14 +123,14 @@
       <p>Reads on this page are permissionless. New checks go through GenLayer Studio, where the contract is deployed:</p>
       <ol>
         <li>Open <a href="https://studio.genlayer.com/contracts" target="_blank" rel="noopener">GenLayer Studio</a> — it creates a funded StudioNet account for you.</li>
-        <li>Run <code>check_drop</code> on DropCheck v2 (<code>0xCD24…Ff30</code>) with the project or airdrop page URL.</li>
+        <li>Run <code>check_drop</code> on DropCheck v3 (<code>0xAF2d…386b</code>) with the project or airdrop page URL.</li>
         <li>Wait for consensus, then refresh this page — if validators reproduced the same terms, the verified card appears here.</li>
         <li>To re-verify an existing record against its live page, run <code>recheck_drop</code> with the record id — the outcome lands in the verification history above.</li>
       </ol>
       <div class="btnrow">
         <a class="btn" href="https://studio.genlayer.com/contracts" target="_blank" rel="noopener">Open GenLayer Studio</a>
         <a class="btn ghost" href="https://github.com/adryanryan03-create/dropcheck-genlayer" target="_blank" rel="noopener">DropCheck source</a>
-        <a class="btn ghost" href="https://explorer-studio.genlayer.com/address/0xCD24Cbe4188Ed138a67c7e6763B4013c830FFf30" target="_blank" rel="noopener">Contract explorer</a>
+        <a class="btn ghost" href="https://explorer-studio.genlayer.com/address/0xAF2dD62Ccc6C445CC6a3baB9D28526B88e3F386b" target="_blank" rel="noopener">Contract explorer</a>
       </div>
     </div>
   </section>
@@ -151,7 +151,7 @@
 import { createClient } from "genlayer-js";
 import { studionet } from "genlayer-js/chains";
 
-const DC = "0xCD24Cbe4188Ed138a67c7e6763B4013c830FFf30";
+const DC = "0xAF2dD62Ccc6C445CC6a3baB9D28526B88e3F386b";
 const client = createClient({ chain: studionet });
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -216,16 +216,23 @@ async function loadHistory() {
   try {
     const d = await read("get_drop", [idStr]);
     const hcount = num(await read("get_history_count", [idStr]));
-    // History entries live in one global log; scan it and keep this drop's.
+    const gtotal = num(await read("get_history_total"));
+    // v3: page through this record's history with the contract's
+    // paginated view (offset/limit). The v2 view scanned the global
+    // log with a hard-coded cap of 200 entries, so re-checks beyond
+    // the first 200 global records were unreachable; paging has no
+    // such cap — every entry is reached, page by page.
     const entries = [];
-    for (let i = 0; i < 200; i++) {
-      let e;
-      try { e = await read("get_history_entry", [String(i)]); } catch { break; }
-      if (String(e.drop_id) === idStr) entries.push({ e, idx: i });
+    const PAGE = 25;
+    for (let off = 0; off < hcount; off += PAGE) {
+      const page = await read("get_drop_history_page", [idStr, String(off), String(PAGE)]);
+      const list = page.entries || [];
+      if (list.length === 0) break;
+      for (const e of list) entries.push({ e, idx: num(e.index) });
     }
     let html = `<div class="rows">
       <div class="row"><span class="k">Project</span><span class="v">${esc(d.project_name)} (record #${esc(idStr)})</span></div>
-      <div class="row"><span class="k">Checks</span><span class="v">${num(d.checks)} total · ${hcount} re-check${hcount === 1 ? "" : "s"} in history</span></div>
+      <div class="row"><span class="k">Checks</span><span class="v">${num(d.checks)} total · ${hcount} re-check${hcount === 1 ? "" : "s"} in history · ${gtotal} entries in the global history log</span></div>
       <div class="row"><span class="k">Last status</span><span class="v">${statusBadge(d.last_status)}</span></div>
     </div>`;
     if (entries.length === 0) {
